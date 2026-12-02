@@ -15,6 +15,7 @@
 #include <sdbusplus/message.hpp>
 #include <xyz/openbmc_project/Common/Progress/common.hpp>
 #include <xyz/openbmc_project/ObjectMapper/client.hpp>
+#include <xyz/openbmc_project/State/ReadyToRemove/client.hpp>
 
 #include <cstdint>
 #include <exception>
@@ -29,6 +30,8 @@ namespace concurrent_maintenance
 {
 
 using ObjectMapper = sdbusplus::client::xyz::openbmc_project::ObjectMapper<>;
+using ReadyToRemove =
+    sdbusplus::client::xyz::openbmc_project::state::ReadyToRemove<>;
 
 constexpr auto readyToRemoveProperty = "ReadyToRemove";
 constexpr auto cmParentObjectPath = "/com/ibm/ConcurrentMaintenance";
@@ -113,6 +116,12 @@ sdbusplus::async::task<> Manager::watchReadyToRemove()
             lg2::info("ReadyToRemove property changed on {PATH}: {VALUE}",
                       "PATH", fruPath, "VALUE", readyToRemove);
 
+            /* Ignore the signal caused by our own error-path reset. */
+            if (!readyToRemove && pendingResets.erase(fruPath) > 0)
+            {
+                continue;
+            }
+
             co_await processCMRequest(readyToRemove, std::move(fruPath));
         }
         catch (const std::exception& e)
@@ -120,6 +129,41 @@ sdbusplus::async::task<> Manager::watchReadyToRemove()
             lg2::error("Error handling ReadyToRemove property change: {ERROR}",
                        "ERROR", e);
         }
+    }
+}
+
+sdbusplus::async::task<> Manager::resetReadyToRemove(std::string fruPath)
+{
+    try
+    {
+        /* co_await the mapper to find the service hosting ReadyToRemove. */
+        const auto result = co_await ObjectMapper(ctx)
+                                .service(ObjectMapper::default_service)
+                                .path(ObjectMapper::instance_path)
+                                .get_object(fruPath,
+                                            {ReadyToRemove::interface});
+
+        if (result.empty())
+        {
+            lg2::error("No service found hosting ReadyToRemove at {PATH}",
+                       "PATH", fruPath);
+            co_return;
+        }
+
+        co_await ReadyToRemove(ctx)
+            .service(result.begin()->first)
+            .path(fruPath)
+            .ready_to_remove(false);
+
+        /* The watcher handles this signal after we return, so recording it
+         * here is early enough to tell it apart from a real add request. */
+        pendingResets.insert(fruPath);
+        lg2::info("ReadyToRemove reset to default at {PATH}", "PATH", fruPath);
+    }
+    catch (const std::exception& e)
+    {
+        lg2::error("Failed to reset ReadyToRemove at {PATH}: {ERROR}", "PATH",
+                   fruPath, "ERROR", e);
     }
 }
 
@@ -133,6 +177,10 @@ sdbusplus::async::task<> Manager::processCMRequest(bool readyToRemove,
         lg2::error("CM is already in progress. Object already exists at path:"
                    " {PATH}. Dropping request for {FRUPATH}.",
                    "PATH", currentCMObject->getPath(), "FRUPATH", fruPath);
+        if (readyToRemove)
+        {
+            co_await resetReadyToRemove(fruPath);
+        }
         co_return;
     }
 
@@ -166,23 +214,27 @@ sdbusplus::async::task<> Manager::processCMRequest(bool readyToRemove,
     {
         lg2::error("Unrecognized FRU type for {PATH} — dropping request.",
                    "PATH", fruPath);
+        if (readyToRemove)
+        {
+            co_await resetReadyToRemove(fruPath);
+        }
         co_return;
     }
 
     const std::string cmPath = readyToRemove ? cmRemoveObjectPath
                                              : cmAddObjectPath;
 
-    currentCMObject = std::make_unique<CMObject>(ctx, cmPath, fruPath);
-
-    /* Drive the parent Progress transitions. */
-    if (readyToRemove)
-    {
-        /* Remove operation is starting */
-        updateStatus(OperationStatus::InProgress);
-    }
-
     try
     {
+        currentCMObject = std::make_unique<CMObject>(ctx, cmPath, fruPath);
+
+        /* Drive the parent Progress transitions. */
+        if (readyToRemove)
+        {
+            /* Remove operation is starting */
+            updateStatus(OperationStatus::InProgress);
+        }
+
         co_await currentCMObject->execute(readyToRemove, *ops);
 
         /* execute() swallows handler failures and records them on the CM
@@ -223,6 +275,13 @@ sdbusplus::async::task<> Manager::processCMRequest(bool readyToRemove,
     if (!readyToRemove && getStatus() == OperationStatus::Completed)
     {
         updateStatus(OperationStatus::NotStarted);
+    }
+
+    /* A failed remove leaves ReadyToRemove true; move it back to default so
+     * that a new CM operation triggers the property change signal. */
+    if (readyToRemove && getStatus() == OperationStatus::Failed)
+    {
+        co_await resetReadyToRemove(fruPath);
     }
 
     currentCMObject.reset();
