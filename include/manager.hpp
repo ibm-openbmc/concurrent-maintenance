@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <set>
 #include <string>
 
 namespace concurrent_maintenance
@@ -89,6 +90,20 @@ class Manager : public ManagerIface
 
     /* The in-flight CM object (nullptr when idle). */
     std::unique_ptr<CMObject> currentCMObject;
+
+    /* FRU paths whose ReadyToRemove was reset to false by this daemon. The
+     * resulting signal is ignored so it is not taken as an add request. */
+    std::set<std::string> pendingResets;
+
+    /**
+     * @brief Set ReadyToRemove back to its default (false) after an error so
+     *        that a new CM operation triggers the property change signal.
+     *
+     * Failures are logged and not propagated.
+     *
+     * @param fruPath  Inventory D-Bus path of the FRU.
+     */
+    sdbusplus::async::task<> resetReadyToRemove(std::string fruPath);
 
     /* Async coroutine: watches for ReadyToRemove property changes
      * using sdbusplus::async::match and co_awaits processCMRequest per signal,
