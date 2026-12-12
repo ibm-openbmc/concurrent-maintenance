@@ -14,6 +14,11 @@ gpiodcxx_dep = dependency('libgpiodcxx', default_options: ['bindings=cxx'])
 
 inc = include_directories('include')
 
+add_project_arguments(
+    '-DSIBLING_BMC_RESET_GPIO="' + get_option('sibling-bmc-reset-gpio') + '"',
+    language: 'cpp',
+)
+
 executable(
     'ibm-concurrent-maintenance',
     [
