@@ -5,6 +5,7 @@
 
 #include "cm_object.hpp"
 #include "fru_identifier.hpp"
+#include "gpio_utils.hpp"
 
 #include <sdbusplus/async/context.hpp>
 #include <sdbusplus/async/server.hpp>
@@ -89,6 +90,9 @@ class Manager : public ManagerIface
 
     /* The in-flight CM object (nullptr when idle). */
     std::unique_ptr<CMObject> currentCMObject;
+
+    /* D-Bus server hosting xyz.openbmc_project.Control.ResetHold */
+    std::unique_ptr<SiblingBMCReset> siblingBMCReset;
 
     /* Async coroutine: watches for ReadyToRemove property changes
      * using sdbusplus::async::match and co_awaits processCMRequest per signal,

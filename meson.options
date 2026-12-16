@@ -1,2 +1,9 @@
 # Concurrent Maintenance daemon options
 option('tests', type: 'feature', value: 'disabled', description: 'Build tests')
+
+option(
+    'sibling-bmc-reset-gpio',
+    type: 'string',
+    value: 'sibling-bmc-reset-n',
+    description: 'GPIO line name of the sibling BMC reset',
+)

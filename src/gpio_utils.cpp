@@ -5,6 +5,7 @@
 
 #include <gpiod.hpp>
 #include <phosphor-logging/lg2.hpp>
+#include <xyz/openbmc_project/Common/error.hpp>
 
 #include <exception>
 #include <stdexcept>
@@ -13,7 +14,14 @@
 namespace concurrent_maintenance
 {
 
-SiblingBMCReset::SiblingBMCReset(const std::string& lineName) :
+constexpr int resetAsserted = 0;
+constexpr int resetDeasserted = 1;
+
+SiblingBMCReset::SiblingBMCReset(sdbusplus::async::context& ctx,
+                                 const std::string& objectPath,
+                                 const std::string& lineName) :
+    sdbusplus::async::server_t<SiblingBMCReset, ResetHoldAServer>(
+        ctx, objectPath.c_str()),
     lineName(lineName), line(gpiod::find_line(lineName))
 {
     if (!line)
@@ -22,9 +30,11 @@ SiblingBMCReset::SiblingBMCReset(const std::string& lineName) :
                    lineName);
         throw std::runtime_error("Could not find line: " + lineName);
     }
+
+    this->emit_added();
 }
 
-void SiblingBMCReset::assertReset()
+void SiblingBMCReset::method_call(ResetHoldCommon::hold_t)
 {
     if (asserted)
     {
@@ -33,16 +43,24 @@ void SiblingBMCReset::assertReset()
         return;
     }
 
-    line.request({"ibm-concurrent-maintenance",
-                  gpiod::line_request::DIRECTION_OUTPUT, 0},
-                 0);
-
-    asserted = true;
-
-    lg2::info("Driving sibling BMC reset line low: {LINE}", "LINE", lineName);
+    try
+    {
+        line.request({"ibm-concurrent-maintenance",
+                      gpiod::line_request::DIRECTION_OUTPUT, 0},
+                     resetAsserted);
+        asserted = true;
+        lg2::info("Driving sibling BMC reset line low: {LINE}", "LINE",
+                  lineName);
+    }
+    catch (const std::exception& e)
+    {
+        lg2::error("Failed to assert reset on {LINE}: {ERR}", "LINE", lineName,
+                   "ERR", e);
+        throw sdbusplus::xyz::openbmc_project::Common::Error::Unavailable();
+    }
 }
 
-void SiblingBMCReset::deassertReset()
+void SiblingBMCReset::releaseLine()
 {
     if (!asserted)
     {
@@ -50,11 +68,27 @@ void SiblingBMCReset::deassertReset()
                   "LINE", lineName);
         return;
     }
-    line.set_value(1);
-    line.set_direction_input();
-    line.release();
-    asserted = false;
-    lg2::info("Driving sibling BMC reset line high: {LINE}", "LINE", lineName);
+
+    try
+    {
+        line.set_value(resetDeasserted);
+        line.set_direction_input();
+        line.release();
+        asserted = false;
+        lg2::info("Driving sibling BMC reset line high: {LINE}", "LINE",
+                  lineName);
+    }
+    catch (const std::exception& e)
+    {
+        lg2::error("Failed to release reset on {LINE}: {ERR}", "LINE", lineName,
+                   "ERR", e);
+        throw sdbusplus::xyz::openbmc_project::Common::Error::Unavailable();
+    }
+}
+
+void SiblingBMCReset::method_call(ResetHoldCommon::release_t)
+{
+    releaseLine();
 }
 
 SiblingBMCReset::~SiblingBMCReset()
@@ -68,8 +102,8 @@ SiblingBMCReset::~SiblingBMCReset()
     }
     catch (const std::exception& e)
     {
-        lg2::error("Failed to release sibling BMC reset GPIO {LINE}: {ERROR}",
-                   "LINE", lineName, "ERROR", e);
+        lg2::error("Failed to release sibling BMC reset GPIO in dtor: {ERR}",
+                   "ERR", e);
     }
 }
 

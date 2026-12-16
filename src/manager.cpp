@@ -5,6 +5,7 @@
 
 #include "cm_object.hpp"
 #include "fru_identifier.hpp"
+#include "gpio_utils.hpp"
 #include "utils.hpp"
 
 #include <phosphor-logging/lg2.hpp>
@@ -34,6 +35,8 @@ constexpr auto readyToRemoveProperty = "ReadyToRemove";
 constexpr auto cmParentObjectPath = "/com/ibm/ConcurrentMaintenance";
 constexpr auto cmRemoveObjectPath = "/com/ibm/ConcurrentMaintenance/remove";
 constexpr auto cmAddObjectPath = "/com/ibm/ConcurrentMaintenance/add";
+constexpr auto peerBmcControlPath = "/xyz/openbmc_project/control/reset_hold";
+constexpr auto siblingBMCResetGpio = SIBLING_BMC_RESET_GPIO;
 
 Manager::Manager(sdbusplus::async::context& ctx) :
     ManagerIface(ctx, cmParentObjectPath), ctx(ctx), currentCMObject(nullptr)
@@ -44,6 +47,9 @@ Manager::Manager(sdbusplus::async::context& ctx) :
     this->start_time(0);
     this->status(OperationStatus::NotStarted);
     this->emit_added();
+
+    siblingBMCReset = std::make_unique<SiblingBMCReset>(ctx, peerBmcControlPath,
+                                                        siblingBMCResetGpio);
 }
 
 void Manager::start()
